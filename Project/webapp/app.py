@@ -1,0 +1,956 @@
+"""
+Dashboard: run scan and show stats + opportunities.
+Start:  python -m webapp.app
+Open:   http://<host>:<port>
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import traceback
+
+import os
+from datetime import datetime, timedelta
+from flask import Flask, jsonify, render_template, request, redirect, session, url_for
+from kiteconnect import KiteConnect
+from dotenv import load_dotenv
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+from data.scan_log import snapshot as scan_snapshot
+from fo_universe import load_fo_universe
+from scanner.scanner import scan_fo_universe
+from config_manager import config_manager
+from backtest.engine import run_backtest
+from backtest.report import generate_trade_report
+from data.data_manager import data_manager
+from data.kite_fetcher import KiteFetcher
+from webapp.auto_scanner import auto_scanner
+
+app = Flask(__name__)
+app.config["JSON_SORT_KEYS"] = False
+
+
+class NumpyEncoder(app.json_provider_class):
+    """Extend Flask's JSON provider to handle numpy types."""
+    def dumps(self, obj, **kwargs):
+        return super().dumps(obj, **kwargs)
+
+    def default(self, o):
+        if isinstance(o, (np.integer,)):
+            return int(o)
+        if isinstance(o, (np.floating,)):
+            return float(o)
+        if isinstance(o, np.ndarray):
+            return o.tolist()
+        return super().default(o)
+
+
+def _sanitize(obj):
+    """Recursively convert numpy scalars to Python native types."""
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize(v) for v in obj]
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    return obj
+
+
+app.json_provider_class = NumpyEncoder
+app.json = NumpyEncoder(app)
+
+# Load environment variables from both the project root and backend api folder if present.
+load_dotenv()
+dotenv_path = os.path.join(os.path.dirname(__file__), "..", "backend", "api", ".env")
+if os.path.exists(dotenv_path):
+    load_dotenv(dotenv_path)
+
+# Flask Session Configuration
+app.secret_key = os.getenv("SECRET_KEY", "fallback-secret")
+
+# Zerodha / Kite Configuration
+KITE_API_KEY = os.getenv("KITE_API_KEY", os.getenv("ZERODHA_API_KEY"))
+KITE_API_SECRET = os.getenv("KITE_API_SECRET", os.getenv("ZERODHA_API_SECRET"))
+
+_CHART_CACHE_TTL_SECONDS = 30.0
+_chart_cache: dict[str, tuple[float, dict]] = {}
+
+_YF_SYMBOL_MAP = {
+    "NIFTY": "^NSEI",
+    "BANKNIFTY": "^NSEBANK",
+    "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
+    "MIDCPNIFTY": "NIFTY_MIDCAP_SELECT.NS",
+}
+
+
+def _to_yf_symbol(symbol: str) -> str:
+    sym = str(symbol or "").strip().upper()
+    if sym in _YF_SYMBOL_MAP:
+        return _YF_SYMBOL_MAP[sym]
+    if sym.startswith("^") or "." in sym:
+        return sym
+    return f"{sym}.NS"
+
+
+def _serialize_row(r: dict) -> dict:
+    out = {
+        "symbol": r.get("symbol"),
+        "segment": r.get("segment"),
+        "signal": r.get("signal"),
+        "spot_price": r.get("spot_price"),
+        "price": r.get("price") if r.get("price") is not None else r.get("spot_price"),
+        "volume": r.get("volume"),
+        "rsi": r.get("rsi"),
+        "ema20": r.get("ema20"),
+        "ema50": r.get("ema50"),
+        "score": r.get("score"),
+        "option_type": r.get("option_type") or (r.get("type") if r.get("type") in ("CE", "PE") else None),
+        "confidence": r.get("confidence"),
+        "selected_iv": r.get("selected_iv"),
+        "iv": r.get("iv"),
+        "oi": r.get("oi"),
+        "option_volume": r.get("option_volume"),
+        "strike_price": r.get("strike_price"),
+        "atm_strike": r.get("atm_strike"),
+        "type": r.get("type"),
+        "option_symbol": r.get("option_symbol"),
+        "lot_size": r.get("lot_size"),
+        "premium": r.get("premium") if r.get("premium") is not None else r.get("premium_price"),
+        "premium_price": r.get("premium_price"),
+        "total_contract_value": r.get("total_contract_value"),
+        "pcr": r.get("pcr"),
+        "expiry": r.get("expiry"),
+        "weekly_expiry": r.get("weekly_expiry"),
+        "monthly_expiry": r.get("monthly_expiry"),
+        "time": r.get("strike_time") or r.get("timestamp") or "—",
+        "scan_time": r.get("scan_time"),
+        "yahoo_fetch_time": r.get("yahoo_fetch_time"),
+        "yahoo_option_debug": r.get("yahoo_option_debug"),
+        "today_open": r.get("today_open"),
+        "yesterday_open": r.get("yesterday_open"),
+        "yesterday_close": r.get("yesterday_close"),
+        "high_52": r.get("high_52"),
+        "low_52": r.get("low_52"),
+        "pct_from_high": r.get("pct_from_high"),
+        "pct_from_low": r.get("pct_from_low"),
+        "option_instrument_token": r.get("option_instrument_token"),
+        "option_exchange": r.get("option_exchange"),
+        "underlying_instrument_token": r.get("underlying_instrument_token"),
+        "underlying_exchange": r.get("underlying_exchange"),
+        "underlying_tradingsymbol": r.get("underlying_tradingsymbol"),
+    }
+    if r.get("raw_score") is not None:
+        out["raw_score"] = r["raw_score"]
+    if r.get("score_raw") is not None:
+        out["score_raw"] = r["score_raw"]
+    if r.get("premium_source"):
+        out["premium_source"] = r["premium_source"]
+    return out
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.get("/api/symbols")
+def get_symbols():
+    """Get all available indices and F&O equities."""
+    try:
+        universe = load_fo_universe()
+        indices = universe.get("indices", [])
+        equities = universe.get("equities", [])
+        return jsonify({
+            "ok": True,
+            "indices": sorted(indices),
+            "equities": sorted(equities)
+        })
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": "Failed to load symbols",
+            "detail": str(e)
+        }), 500
+
+
+@app.get("/api/last-scans")
+def last_scans():
+    """
+    Latest recorded Yahoo Finance vs NSE fetch instants (UTC ISO + IST display).
+    """
+    payload = scan_snapshot(include_history=True, history_limit=60)
+    return jsonify({"ok": True, **payload})
+
+
+@app.get("/api/config")
+def get_config():
+    """Get current strategy configuration."""
+    try:
+        config = config_manager.get_config()
+        return jsonify({
+            "ok": True,
+            "config": config,
+            "active_conditions": config_manager.get_active_conditions_summary()
+        })
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": "Failed to get configuration",
+            "detail": str(e)
+        }), 500
+
+
+@app.post("/api/config")
+def update_config():
+    """Update strategy configuration."""
+    try:
+        new_config = request.get_json()
+        if not new_config:
+            return jsonify({
+                "ok": False,
+                "error": "No configuration data provided"
+            }), 400
+        
+        success = config_manager.update_config(new_config)
+        if success:
+            return jsonify({
+                "ok": True,
+                "message": "Configuration updated successfully",
+                "config": config_manager.get_config(),
+                "active_conditions": config_manager.get_active_conditions_summary()
+            })
+        else:
+            return jsonify({
+                "ok": False,
+                "error": "Failed to update configuration"
+            }), 500
+    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": "Failed to update configuration",
+            "detail": str(e)
+        }), 500
+
+
+@app.post("/api/scan")
+def api_scan():
+    try:
+        # Check for Zerodha session
+        access_token = session.get("zerodha_access_token")
+        kite_fetcher = None
+        if KITE_API_KEY and access_token:
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            data_manager.set_kite_fetcher(kite_fetcher)
+            print("Using Zerodha Kite API for scanning")
+        else:
+            data_manager.set_kite_fetcher(None) # Reset if not logged in
+
+        universe = load_fo_universe()
+        if not universe.get("equities") and not universe.get("indices"):
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "F&O universe empty.",
+                        "detail": "Local equity universe did not load (check `nifty500.csv`).",
+                    }
+                ),
+                503,
+            )
+
+        scan_out = scan_fo_universe(universe)
+        index_rows = scan_out.get("index_opportunities") or []
+        stock_rows = scan_out.get("stock_opportunities") or []
+        top10 = scan_out.get("top10") or []
+
+        return jsonify(
+            {
+                "ok": True,
+                "telemetry": scan_snapshot(include_history=False),
+                "universe": universe.get("meta"),
+                "meta": scan_out["meta"],
+                "scan_meta": scan_out.get("scan_meta", {}),
+                "index_opportunities": [_serialize_row(r) for r in index_rows],
+                "stock_opportunities": [_serialize_row(r) for r in stock_rows],
+                "top10": [_serialize_row(r) for r in top10],
+            }
+        )
+    except Exception:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Scan failed.",
+                    "detail": traceback.format_exc(),
+                }
+            ),
+            500,
+        )
+
+
+@app.get("/api/chart/<path:symbol>")
+def api_chart(symbol: str):
+    try:
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return jsonify({"ok": False, "error": "Invalid symbol"}), 400
+
+        req_interval = str(request.args.get("interval") or "5m").strip().lower()
+        interval_map = {"5m": "5m", "15m": "15m", "30m": "30m"}
+        if req_interval not in interval_map:
+            return jsonify({"ok": False, "error": "Invalid interval"}), 400
+
+        cache_key = f"{sym}|{req_interval}"
+        cached = _chart_cache.get(cache_key)
+        if cached and (time.time() - float(cached[0])) <= _CHART_CACHE_TTL_SECONDS:
+            return jsonify({"ok": True, **cached[1]})
+
+        # Check if logged into Zerodha Kite
+        access_token = session.get("zerodha_access_token")
+        hist = None
+        using_kite = False
+
+        if KITE_API_KEY and access_token:
+            try:
+                # Instantiate KiteFetcher and fetch last 7 days to get 5 trading days
+                from datetime import datetime, timedelta
+                kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+                to_date = datetime.now()
+                from_date = to_date - timedelta(days=7)
+                df = kite_fetcher.get_historical_ohlc(
+                    symbol=sym,
+                    interval=req_interval,
+                    from_date=from_date,
+                    to_date=to_date
+                )
+                if df is not None and not df.empty:
+                    hist = df
+                    using_kite = True
+                    # Print debug log to terminal
+                    print(f"DEBUG: Successfully fetched historical chart from Zerodha Kite for {sym} ({req_interval})")
+            except Exception as e:
+                logging.warning(f"Failed to fetch historical data from Kite for {sym}: {e}")
+
+        # Fallback to Yahoo Finance if not fetched via Kite
+        if hist is None or hist.empty:
+            yf_symbol = _to_yf_symbol(sym)
+            ticker = yf.Ticker(yf_symbol)
+            hist = ticker.history(period="5d", interval=interval_map[req_interval])
+            if hist is None or hist.empty:
+                return jsonify({"ok": False, "error": "Unable to load chart"}), 404
+
+        hist = hist.copy()
+        hist["EMA20"] = hist["Close"].ewm(span=20).mean()
+        hist["EMA50"] = hist["Close"].ewm(span=50).mean()
+
+        def _ts(v) -> int | None:
+            try:
+                return int(v.timestamp())
+            except Exception:
+                return None
+
+        candles = []
+        ema20 = []
+        ema50 = []
+        volume = []
+        for idx, row in hist.iterrows():
+            t = _ts(idx)
+            if t is None:
+                continue
+            o = float(row["Open"]) if pd.notna(row["Open"]) else None
+            h = float(row["High"]) if pd.notna(row["High"]) else None
+            l = float(row["Low"]) if pd.notna(row["Low"]) else None
+            c = float(row["Close"]) if pd.notna(row["Close"]) else None
+            v = float(row["Volume"]) if pd.notna(row["Volume"]) else None
+            e20 = float(row["EMA20"]) if pd.notna(row["EMA20"]) else None
+            e50 = float(row["EMA50"]) if pd.notna(row["EMA50"]) else None
+            if None in (o, h, l, c):
+                continue
+            candles.append({"time": t, "open": o, "high": h, "low": l, "close": c})
+            if e20 is not None:
+                ema20.append({"time": t, "value": e20})
+            if e50 is not None:
+                ema50.append({"time": t, "value": e50})
+            if v is not None:
+                color = "rgba(46, 204, 113, 0.6)" if c >= o else "rgba(255, 77, 79, 0.6)"
+                volume.append({"time": t, "value": v, "color": color})
+
+        payload = {
+            "symbol": sym,
+            "yf_symbol": yf_symbol,
+            "interval": req_interval,
+            "candles": candles,
+            "ema20": ema20,
+            "ema50": ema50,
+            "volume": volume,
+        }
+        _chart_cache[cache_key] = (time.time(), payload)
+        return jsonify({"ok": True, **payload})
+    except Exception:
+        logging.exception(f"chart api failed for {symbol}")
+        return jsonify({"ok": False, "error": "Unable to load chart"}), 500
+
+
+# Backtest API endpoints
+@app.get("/api/backtest/run")
+def api_run_backtest():
+    """Run backtest on specified symbols and date range."""
+    try:
+        print(f"\n=== BACKTEST API CALLED ===")
+               # Get parameters
+        symbols = request.args.getlist("symbols")
+        start_date = request.args.get("start_date")
+        end_date = request.args.get("end_date")
+        confidence_filter = float(request.args.get("confidence_filter", 0.1))
+        exit_reduction_candles = int(request.args.get("exit_reduction_candles", 3))
+        cooldown_candles = int(request.args.get("cooldown_candles", 5))
+        interval = request.args.get("interval", "5m")
+        strategy_type = request.args.get("strategy_type", "default")
+        stop_loss_type = request.args.get("stop_loss_type", "candle")
+        stop_loss_candle = int(request.args.get("stop_loss_candle", 15))
+        stop_loss_pct = float(request.args.get("stop_loss_pct", 10.0))
+        
+        # Parse EMA Crossover intervals
+        ema_entry_interval = request.args.get("ema_entry_interval", "30m")
+        ema_exit_interval = request.args.get("ema_exit_interval", "15m")
+        
+        # Parse Entry settings
+        rsi_enabled = request.args.get("rsi_enabled", "true").lower() == "true"
+        rsi_call_threshold = float(request.args.get("rsi_call_threshold", 50))
+        rsi_put_threshold = float(request.args.get("rsi_put_threshold", 50))
+        
+        ema_enabled = request.args.get("ema_enabled", "true").lower() == "true"
+        ema_short = int(request.args.get("ema_short", 20))
+        ema_long = int(request.args.get("ema_long", 50))
+        
+        volume_enabled = request.args.get("volume_enabled", "true").lower() == "true"
+        min_volume = int(request.args.get("min_volume", 100000))
+        
+        trend_enabled = request.args.get("trend_enabled", "true").lower() == "true"
+        macd_filter_enabled = request.args.get("macd_filter_enabled", "true").lower() == "true"
+
+        # Parse Exit settings
+        exit_mode = request.args.get("exit_mode", "percentage")
+        take_profit_pct = float(request.args.get("take_profit_pct", 20.0))
+        ema_spread_reduction_enabled = request.args.get("ema_spread_reduction_enabled", "true").lower() == "true"
+
+        initial_capital_raw = request.args.get("initial_capital")
+        initial_capital = float(initial_capital_raw) if initial_capital_raw else None
+        
+        # Build custom strategy configuration dict
+        strategy_config = {
+            "rsi": {
+                "enabled": rsi_enabled,
+                "call_threshold": rsi_call_threshold,
+                "put_threshold": rsi_put_threshold
+            },
+            "ema": {
+                "enabled": ema_enabled,
+                "short": ema_short,
+                "long": ema_long
+            },
+            "volume": {
+                "enabled": volume_enabled,
+                "min_volume": min_volume
+            },
+            "trend": {
+                "enabled": trend_enabled
+            },
+            "macd_filter_enabled": macd_filter_enabled
+        }
+        
+        print(f"API Parameters:")
+        print(f"- Symbols: {symbols}")
+        print(f"- Start Date: {start_date}")
+        print(f"- End Date: {end_date}")
+        print(f"- Confidence Filter: {confidence_filter}")
+        print(f"- Exit Reduction Candles: {exit_reduction_candles}")
+        print(f"- Cooldown Candles: {cooldown_candles}")
+        print(f"- Interval: {interval}")
+        print(f"- Strategy Type: {strategy_type}")
+        print(f"- Stop Loss Type: {stop_loss_type}")
+        print(f"- Stop Loss Candle: {stop_loss_candle}")
+        print(f"- Stop Loss Pct: {stop_loss_pct}")
+        print(f"- Take Profit Pct: {take_profit_pct}")
+        print(f"- EMA Spread Reduction Enabled: {ema_spread_reduction_enabled}")
+        print(f"- Exit Mode: {exit_mode}")
+        print(f"- Strategy Config: {strategy_config}")
+        
+        # If no symbols provided, use F&O universe
+        if not symbols:
+            print(f"No symbols provided, loading F&O universe...")
+            universe = load_fo_universe()
+            symbols = universe.get("equities", []) + universe.get("indices", [])
+            print(f"Loaded {len(symbols)} symbols from universe")
+            
+        if not symbols:
+            print(f"ERROR: No symbols available")
+            return jsonify({
+                "ok": False,
+                "error": "No symbols provided and F&O universe is empty"
+            }), 400
+        
+        # Check for Zerodha session
+        access_token = session.get("zerodha_access_token")
+        kite_fetcher = None
+        if KITE_API_KEY and access_token:
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            print("Using Zerodha Kite API for backtesting")
+ 
+        # Run backtest
+        print(f"Starting backtest execution...")
+        results = run_backtest(
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+            confidence_filter=confidence_filter,
+            exit_reduction_candles=exit_reduction_candles,
+            kite_fetcher=kite_fetcher,
+            interval=interval,
+            strategy_type=strategy_type,
+            stop_loss_type=stop_loss_type,
+            stop_loss_candle=stop_loss_candle,
+            stop_loss_pct=stop_loss_pct,
+            take_profit_pct=take_profit_pct,
+            ema_spread_reduction_enabled=ema_spread_reduction_enabled,
+            strategy_config=strategy_config,
+            cooldown_candles=cooldown_candles,
+            ema_entry_interval=ema_entry_interval,
+            ema_exit_interval=ema_exit_interval,
+            exit_mode=exit_mode,
+            initial_capital=initial_capital,
+        )
+        results = _sanitize(results)
+        
+        if not results.get("success", True):
+            return jsonify({
+                "ok": False,
+                "error": results.get("error", "Backtest failed"),
+                "results": results,
+            }), 500
+        
+        print(f"\n=== BACKTEST API RESULTS ===")
+        print(f"Total trades: {len(results.get('trades', []))}")
+        print(f"Metrics: {results.get('metrics', {})}")
+        print(f"Report keys: {list(results.get('report', {}).keys())}")
+        
+        response_data = {
+            "ok": True,
+            "results": results
+        }
+        
+        print(f"Returning response with {len(str(response_data))} characters")
+        return jsonify(response_data)
+        
+    except Exception as e:
+        print(f"ERROR in backtest API: {e}")
+        logging.exception("Backtest API failed")
+        return jsonify({
+            "ok": False,
+            "error": "Backtest failed",
+            "detail": str(e)
+        }), 500
+
+
+@app.get("/api/backtest/results")
+def api_get_backtest_results():
+    """Get latest backtest results (placeholder for caching)."""
+    try:
+        print(f"\n=== BACKTEST RESULTS API CALLED ===")
+        
+        access_token = session.get("zerodha_access_token")
+        kite_fetcher = None
+        if KITE_API_KEY and access_token:
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            
+        # For now, run a quick backtest with default parameters
+        default_symbols = ['RELIANCE', 'HDFCBANK']
+        results = run_backtest(
+            symbols=default_symbols,
+            start_date=(datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d'),
+            end_date=datetime.now().strftime('%Y-%m-%d'),
+            confidence_filter=0.5,  # Lower threshold for demo
+            exit_reduction_candles=3,
+            kite_fetcher=kite_fetcher
+        )
+        
+        print(f"Generated {len(results.get('trades', []))} trades for demo")
+        
+        return jsonify({
+            "ok": True,
+            "results": results,
+            "message": "Generated fresh backtest results (no caching implemented)"
+        })
+        
+    except Exception as e:
+        print(f"ERROR in backtest results API: {e}")
+        return jsonify({
+            "ok": False,
+            "error": "Failed to retrieve backtest results",
+            "detail": str(e)
+        }), 500
+
+
+@app.get("/api/backtest/metrics")
+def api_get_backtest_metrics():
+    """Get backtest metrics summary."""
+    try:
+        print(f"\n=== BACKTEST METRICS API CALLED ===")
+        
+        access_token = session.get("zerodha_access_token")
+        kite_fetcher = None
+        if KITE_API_KEY and access_token:
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            
+        # For now, run a quick backtest to get real metrics
+        default_symbols = ['RELIANCE', 'HDFCBANK']
+        results = run_backtest(
+            symbols=default_symbols,
+            start_date=(datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d'),
+            end_date=datetime.now().strftime('%Y-%m-%d'),
+            confidence_filter=0.5,
+            exit_reduction_candles=3,
+            kite_fetcher=kite_fetcher
+        )
+        
+        metrics = results.get('metrics', {})
+        print(f"Generated metrics: {metrics}")
+        
+        return jsonify({
+            "ok": True,
+            "metrics": metrics,
+            "message": "Generated fresh metrics (no caching implemented)"
+        })
+        
+    except Exception as e:
+        print(f"ERROR in backtest metrics API: {e}")
+        return jsonify({
+            "ok": False,
+            "error": "Failed to retrieve backtest metrics",
+            "detail": str(e)
+        }), 500
+
+
+@app.get("/api/backtest/export")
+def api_export_backtest():
+    """Export backtest results as CSV."""
+    try:
+        print(f"\n=== BACKTEST EXPORT API CALLED ===")
+        
+        # Get export format
+        export_format = request.args.get("format", "csv")
+        
+        # Generate fresh backtest data for export
+        default_symbols = ['RELIANCE.NS', 'HDFCBANK.NS']
+        results = run_backtest(
+            symbols=default_symbols,
+            start_date=(datetime.now() - timedelta(days=3)).strftime('%Y-%m-%d'),
+            end_date=datetime.now().strftime('%Y-%m-%d'),
+            confidence_filter=0.5,
+            exit_reduction_candles=3
+        )
+        
+        trades = results.get('trades', [])
+        print(f"Exporting {len(trades)} trades")
+        
+        if export_format == "csv":
+            # Generate CSV content
+            if not trades:
+                csv_content = "No trades to export"
+            else:
+                headers = [
+                    "Trade ID", "Symbol", "Signal", "Entry Time", "Exit Time", 
+                    "Entry Price", "Exit Price", "PnL %", "Lot Size", "Profit/Loss Amount", "Status"
+                ]
+                csv_lines = [",".join(headers)]
+                
+                for i, trade in enumerate(trades, 1):
+                    row = [
+                        str(i),
+                        str(trade.get("symbol", "")),
+                        str(trade.get("signal", "")),
+                        str(trade.get("entry_time", "") if trade.get("entry_time") else ""),
+                        str(trade.get("exit_time", "") if trade.get("exit_time") else ""),
+                        str(round(trade.get("entry_premium", trade.get("entry_price", 0)), 2)),
+                        str(round(trade.get("exit_premium", trade.get("exit_price", 0)), 2)),
+                        str(round(trade.get("pnl_percent", 0), 2)),
+                        str(trade.get("lot_size", 1)),
+                        str(round(trade.get("pnl_amount", 0), 2)),
+                        str(trade.get("status", ""))
+                    ]
+                    csv_lines.append(",".join(row))
+                
+                csv_content = "\n".join(csv_lines)
+            
+            return jsonify({
+                "ok": True,
+                "format": "csv",
+                "content": csv_content,
+                "filename": f"backtest_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            })
+        else:
+            return jsonify({
+                "ok": False,
+                "error": f"Unsupported export format: {export_format}"
+            }), 400
+            
+    except Exception as e:
+        print(f"ERROR in backtest export API: {e}")
+        return jsonify({
+            "ok": False,
+            "error": "Failed to export backtest results",
+            "detail": str(e)
+        }), 500
+
+
+# --- Auto-Scan API Routes ---
+
+@app.post("/api/auto-scan/start")
+def api_auto_scan_start():
+    """Start the auto-scanner with optional interval."""
+    try:
+        access_token = session.get("zerodha_access_token")
+        from data.data_manager import data_manager
+        from data.kite_fetcher import KiteFetcher
+        if KITE_API_KEY and access_token:
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            data_manager.set_kite_fetcher(kite_fetcher)
+            print("Using Zerodha Kite API for auto scanning")
+        else:
+            data_manager.set_kite_fetcher(None)
+
+        body = request.get_json(silent=True) or {}
+        interval = float(body.get("interval_minutes", 5))
+        result = auto_scanner.start(interval_minutes=interval)
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.post("/api/auto-scan/stop")
+def api_auto_scan_stop():
+    """Stop the auto-scanner."""
+    try:
+        result = auto_scanner.stop()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.get("/api/auto-scan/status")
+def api_auto_scan_status():
+    """Get the current auto-scanner status."""
+    try:
+        result = auto_scanner.get_status()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.post("/api/telegram/subscribe")
+def api_telegram_subscribe():
+    """Subscribe a new Telegram Chat ID."""
+    try:
+        body = request.get_json(silent=True) or {}
+        chat_id = body.get("chat_id")
+        if not chat_id:
+            return jsonify({"ok": False, "error": "chat_id is required"}), 400
+        
+        chat_id_str = str(chat_id).strip()
+        from webapp.auto_scanner import add_subscriber
+        success = add_subscriber(chat_id_str)
+        if success:
+            return jsonify({"ok": True, "message": "Successfully subscribed to alerts!"})
+        else:
+            return jsonify({"ok": False, "error": "Failed to save subscription"}), 500
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.get("/api/telegram/subscribers")
+def api_telegram_subscribers():
+    """Get the list of subscribed Telegram Chat IDs."""
+    try:
+        from webapp.auto_scanner import get_subscribers
+        subs = get_subscribers()
+        return jsonify({"ok": True, "subscribers": subs, "count": len(subs)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+# --- AI Agent Chat Route ---
+
+@app.post("/api/chat")
+def api_chat():
+    """Handle chat requests from the frontend AI agent using OpenRouter API."""
+    import requests
+    
+    try:
+        body = request.get_json(silent=True) or {}
+        user_message = body.get("message", "").strip()
+        history = body.get("history", [])
+        
+        if not user_message:
+            return jsonify({"ok": False, "error": "Message is empty"}), 400
+
+        openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not openrouter_api_key:
+            return jsonify({"ok": False, "error": "OpenRouter API Key is not configured in backend."}), 500
+
+        # System prompt with knowledge about the application
+        system_prompt = (
+            "You are an AI assistant for the F&O Scanner and Backtester application. "
+            "Your name is F&O Agent. Answer questions in a natural, friendly, and easy-to-understand manner. "
+            "Use emojis to make your responses attractive. Be concise but helpful.\n\n"
+            "Key Information about the app:\n"
+            "1. **Manual Scanner**: Runs a real-time scan on F&O stocks (needs Zerodha login). Checks indicators like RSI, EMA, Volume, Trend, IV Filter, Gap, and 52W High/Low. Shows Confidence score (max 1.0) and Signal (CALL/PUT).\n"
+            "2. **Auto Live Scan**: Automatically scans the market at set intervals (1, 3, 5, 10, 15, or 30 min) in the background. It only sends alerts to Telegram when a stock hits a Confidence level of 1.0.\n"
+            "3. **Telegram Alerts**: Users can subscribe by opening @khushi_fno_bot on Telegram, clicking 'Start', getting their Chat ID from @userinfobot, and entering it in the Auto Live Scan panel.\n"
+            "4. **Backtest Engine**: Allows users to test strategies on historical data. Supports options like entry/exit modes (percentage or candle-based), stop loss, take profit, trailing stop loss, and max capital utilization. Generates detailed reports with win rate, max drawdown, and PnL.\n"
+            "5. **Zerodha Login**: Required to fetch live Option Chain data and spot prices during market hours. The app uses the Kite Connect API.\n"
+            "6. **Graphs**: Users can view TradingView lightweight charts for the spot and option premium directly from the scanner table.\n"
+            "\nIf a user asks how to do something, guide them step-by-step based on this knowledge."
+        )
+
+        messages = [{"role": "system", "content": system_prompt}]
+        
+        # Add conversation history (last 10 messages to save tokens)
+        for msg in history[-10:]:
+            messages.append({"role": msg.get("role", "user"), "content": msg.get("content", "")})
+            
+        messages.append({"role": "user", "content": user_message})
+
+        # Call OpenRouter API
+        # Using a reliable free model: meta-llama/llama-3-8b-instruct:free or google/gemini-2.5-flash-free
+        # The user requested their specific key, so any free model on their account works.
+        response = requests.post(
+            url="https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {openrouter_api_key}",
+                "HTTP-Referer": "http://localhost:5000",
+                "X-Title": "F&O Scanner Agent",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": "openrouter/free",
+                "messages": messages,
+                "temperature": 0.7,
+                "max_tokens": 500
+            },
+            timeout=15
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            reply = data["choices"][0]["message"]["content"]
+            return jsonify({"ok": True, "reply": reply})
+        else:
+            return jsonify({"ok": False, "error": f"API Error: {response.status_code} {response.text}"}), 500
+
+    except Exception as e:
+        print(f"Chat API Error: {e}")
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# --- Zerodha Login Routes ---
+
+
+
+@app.route("/login/zerodha")
+def login_zerodha():
+    """
+    Route 1: Redirect user to Zerodha login page.
+    Uses API key from environment variables.
+    """
+    if not KITE_API_KEY:
+        return "Kite API Key not configured in environment", 500
+    
+    kite = KiteConnect(api_key=KITE_API_KEY)
+    login_url = kite.login_url()
+    # Redirecting to Zerodha OAuth page
+    return redirect(login_url)
+
+
+@app.route("/login")
+def login():
+    return redirect(url_for("login_zerodha"))
+
+
+@app.route("/callback")
+def callback():
+    return login_zerodha_callback()
+
+
+@app.route("/login/zerodha/callback")
+def login_zerodha_callback():
+    """
+    Route 2: Receive request_token from Zerodha and generate access_token.
+    """
+    request_token = request.args.get("request_token")
+    
+    if not request_token:
+        return "Login failed: No request_token received from Zerodha", 400
+    
+    try:
+        # Initialize KiteConnect
+        kite = KiteConnect(api_key=KITE_API_KEY)
+        
+        # Generate access_token using api_secret and request_token
+        # This is a critical step in the OAuth flow
+        data = kite.generate_session(request_token, api_secret=KITE_API_SECRET)
+        
+        # Store access_token in Flask session securely
+        session["zerodha_access_token"] = data["access_token"]
+        session["zerodha_user_id"] = data["user_id"]
+        
+        # Print user profile in terminal for testing (as requested)
+        print(f"\n--- Zerodha Login Successful ---")
+        print(f"User ID: {data['user_id']}")
+        print(f"User Name: {data.get('user_name')}")
+        print(f"Access Token: {data['access_token']}")
+        print(f"---------------------------------\n")
+        
+        return render_template("index.html", login_success=True, user_name=data.get("user_name"))
+        
+    except Exception as e:
+        logging.error(f"Zerodha login failed: {str(e)}")
+        return f"Zerodha Login Failed: {str(e)}", 500
+
+
+@app.route("/zerodha/profile")
+def zerodha_profile():
+    """
+    Route 3: Fetch and show logged-in Zerodha profile as JSON.
+    """
+    access_token = session.get("zerodha_access_token")
+    
+    if not access_token:
+        return jsonify({"ok": False, "error": "Not logged in to Zerodha. Please login first."}), 401
+    
+    try:
+        kite = KiteConnect(api_key=KITE_API_KEY)
+        kite.set_access_token(access_token)
+        
+        # Fetch user profile
+        profile = kite.profile()
+        return jsonify({"ok": True, "profile": profile})
+        
+    except Exception as e:
+        logging.error(f"Failed to fetch Zerodha profile: {str(e)}")
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+if __name__ == "__main__":
+
+    port = int(os.environ.get("PORT", 5000))
+
+    app.run(
+        host="0.0.0.0",
+        port=port
+    )

@@ -1,0 +1,11 @@
+yfinance
+pandas
+numpy
+requests
+curl_cffi
+httpx
+nselib
+flask
+kiteconnect
+gunicorn
+python-dotenv

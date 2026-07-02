@@ -1,0 +1,36 @@
+{
+  "rsi": {
+    "enabled": true,
+    "call_threshold": 50.0,
+    "put_threshold": 50.0
+  },
+  "ema": {
+    "enabled": true,
+    "short": 20,
+    "long": 50
+  },
+  "volume": {
+    "enabled": true,
+    "min_volume": 100000
+  },
+  "trend": {
+    "enabled": true
+  },
+  "iv_filter": {
+    "enabled": false,
+    "min_iv": 50.0
+  },
+  "gap_filter": {
+    "enabled": false,
+    "lookback_days": 1
+  },
+  "fifty_two_week_filter": {
+    "enabled": false,
+    "threshold_pct": 2.0
+  },
+  "pcr": {
+    "enabled": true,
+    "min_call_pcr": 0.8,
+    "max_put_pcr": 1.2
+  }
+}
