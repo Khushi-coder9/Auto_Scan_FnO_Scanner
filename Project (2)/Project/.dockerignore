@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+.pytest_cache/
+tests/
+active_trades.json
+telegram_subscribers.json
+strategy_config.json

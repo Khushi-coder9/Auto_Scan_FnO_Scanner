@@ -1,0 +1,43 @@
+version: "3.9"
+
+services:
+  # -------------------------------------------------------
+  # Web App: Flask + Gunicorn dashboard
+  # -------------------------------------------------------
+  web:
+    image: fo-scanner
+    container_name: fo-scanner-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    volumes:
+      # Shared volume: web app writes token here, scanner reads it
+      - zerodha_shared:/app/shared
+    command: >
+      gunicorn
+      --bind 0.0.0.0:8080
+      --workers 1
+      --threads 8
+      --timeout 600
+      webapp.app:app
+
+  # -------------------------------------------------------
+  # Background Auto-Scanner: sends Telegram alerts
+  # -------------------------------------------------------
+  scanner:
+    image: fo-scanner
+    container_name: fo-scanner-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # Same shared volume: reads Zerodha token written by web container
+      - zerodha_shared:/app/shared
+    command: python run_scanner.py
+    depends_on:
+      - web
+
+volumes:
+  zerodha_shared:
