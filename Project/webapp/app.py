@@ -784,6 +784,147 @@ def api_telegram_subscribers():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
+# --- Single Stock Search API Route ---
+
+@app.get("/api/stock/<symbol>")
+def api_get_stock_info(symbol):
+    """Fetch real-time technical values and indicators for a single stock."""
+    try:
+        from data.data_manager import data_manager
+        from indicators.indicators import calculate_indicators
+        import pandas as pd
+        import numpy as np
+        
+        sym = symbol.strip().upper()
+        if not sym:
+            return jsonify({"ok": False, "error": "Symbol is required"}), 400
+            
+        # Ensure we have Kite fetcher if access token is available
+        access_token = session.get("zerodha_access_token")
+        if KITE_API_KEY and access_token:
+            from data.kite_fetcher import KiteFetcher
+            kite_fetcher = KiteFetcher(api_key=KITE_API_KEY, access_token=access_token)
+            data_manager.set_kite_fetcher(kite_fetcher)
+            if hasattr(data_manager.kite_fetcher, "_ensure_instruments_loaded"):
+                data_manager.kite_fetcher._ensure_instruments_loaded()
+            
+        # 1. Fetch 15m OHLC data (for entry conditions as per config)
+        raw_ohlc = data_manager.get_live_ohlc(sym, interval="15m", lookback=1500)
+        
+        if not raw_ohlc or len(raw_ohlc) < 3:
+            return jsonify({"ok": False, "error": f"Not enough historical data for {sym}. Make sure the symbol is correct and it is an NSE equity or index."}), 400
+            
+        # Coerce df
+        df = pd.DataFrame(raw_ohlc) if not isinstance(raw_ohlc, pd.DataFrame) else raw_ohlc.copy()
+        if df.empty:
+            return jsonify({"ok": False, "error": f"Empty data for {sym}"}), 400
+            
+        col_map = {str(c).strip().lower(): c for c in df.columns}
+        c_close = None
+        for n in ["close", "c", "price", "ltp"]:
+            if n in col_map:
+                c_close = col_map[n]
+                break
+                
+        if not c_close:
+            return jsonify({"ok": False, "error": f"No close price found for {sym}"}), 400
+            
+        df["Close"] = pd.to_numeric(df[c_close], errors="coerce")
+        df = df.dropna(subset=["Close"])
+        
+        # Calculate indicators
+        df = calculate_indicators(df, ema_short=20, ema_long=50)
+        
+        # Get last closed candle and live price
+        last_row = df.iloc[-2]
+        live_price = float(df.iloc[-1]["Close"])
+        
+        curr_ema20 = float(last_row.get("EMA20", 0))
+        curr_ema50 = float(last_row.get("EMA50", 0))
+        rsi = float(last_row.get("RSI", 50))
+        macd = float(last_row.get("MACD", 0))
+        
+        # Determine Trend (Bullish if EMA20 > EMA50, else Bearish)
+        trend = "Bullish" if curr_ema20 > curr_ema50 else "Bearish"
+        if curr_ema20 == 0 or curr_ema50 == 0:
+            trend = "Unknown"
+            
+        # 2. Fetch live data (Volume)
+        try:
+            live_data = data_manager.get_live_data(sym)
+            volume = int(live_data.get("volume", 0)) if live_data else 0
+        except:
+            volume = 0
+            
+        # 3. Fetch Option Data (IV, OI) for ATM Strike
+        iv = None
+        oi = None
+        try:
+            # Fetch CALL option to get IV/OI of ATM
+            opt_data = data_manager.get_option_data(sym, "CALL", live_price)
+            if opt_data:
+                iv = opt_data.get("iv")
+                oi = opt_data.get("oi")
+        except:
+            pass
+            
+        # 4. Fetch PCR
+        overall_pcr = None
+        intraday_pcr = None
+        try:
+            if hasattr(data_manager, "kite_fetcher") and data_manager.kite_fetcher:
+                pcr_data = data_manager.kite_fetcher.get_pcr(sym)
+                if pcr_data:
+                    overall_pcr = pcr_data.get("overall_pcr")
+                    intraday_pcr = pcr_data.get("intraday_pcr")
+        except:
+            pass
+            
+        # 5. Calculate Confidence Score (based on auto_scanner formula)
+        eps = 1e-9
+        macd_scaled = macd / max(abs(curr_ema50), eps)
+        macd_term = abs(macd_scaled) * 800.0
+        
+        if trend == "Bullish":
+            stack = max(0.0, (curr_ema20 - curr_ema50) / max(abs(curr_ema50), eps)) * 100.0
+            rsi_push = max(0.0, rsi - 50.0)
+            stretch = max(0.0, (live_price - curr_ema20) / max(abs(curr_ema20), eps)) * 100.0
+            score_raw = rsi_push + 1.5 * stack + stretch + macd_term
+        elif trend == "Bearish":
+            stack = max(0.0, (curr_ema50 - curr_ema20) / max(abs(curr_ema50), eps)) * 100.0
+            rsi_push = max(0.0, 50.0 - rsi)
+            stretch = max(0.0, (curr_ema20 - live_price) / max(abs(curr_ema20), eps)) * 100.0
+            score_raw = rsi_push + 1.5 * stack + stretch + macd_term
+        else:
+            score_raw = 0.0
+            
+        # Normalize arbitrarily for a single stock
+        confidence = min(1.0, score_raw / 15.0) if score_raw > 0 else 0.0
+        
+        return jsonify({
+            "ok": True,
+            "data": {
+                "symbol": sym,
+                "price": live_price,
+                "ema20": curr_ema20,
+                "ema50": curr_ema50,
+                "rsi": rsi,
+                "macd": macd,
+                "volume": volume,
+                "trend": trend,
+                "iv": iv,
+                "oi": oi,
+                "overall_pcr": overall_pcr,
+                "intraday_pcr": intraday_pcr,
+                "confidence": confidence
+            }
+        })
+
+    except Exception as e:
+        print(f"Error in stock search API: {e}")
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
 # --- AI Agent Chat Route ---
 
 @app.post("/api/chat")
