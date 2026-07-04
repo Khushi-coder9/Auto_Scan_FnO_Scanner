@@ -1,0 +1,11 @@
+# Environment variables
+.env
+
+# Application state files
+active_trades.json
+telegram_subscribers.json
+PyWhatKit_DB.txt
+
+# Python
+__pycache__/
+*.pyc
