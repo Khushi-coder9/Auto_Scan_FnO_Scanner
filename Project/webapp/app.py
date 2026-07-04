@@ -811,7 +811,7 @@ def api_get_stock_info(symbol):
         # 1. Fetch 15m OHLC data (for entry conditions as per config)
         raw_ohlc = data_manager.get_live_ohlc(sym, interval="15m", lookback=1500)
         
-        if not raw_ohlc or len(raw_ohlc) < 3:
+        if raw_ohlc is None or len(raw_ohlc) < 3:
             return jsonify({"ok": False, "error": f"Not enough historical data for {sym}. Make sure the symbol is correct and it is an NSE equity or index."}), 400
             
         # Coerce df
