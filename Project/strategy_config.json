@@ -27,10 +27,5 @@
   "fifty_two_week_filter": {
     "enabled": false,
     "threshold_pct": 2.0
-  },
-  "pcr": {
-    "enabled": true,
-    "min_call_pcr": 0.8,
-    "max_put_pcr": 1.2
   }
 }

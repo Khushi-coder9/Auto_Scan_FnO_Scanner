@@ -784,82 +784,8 @@ def api_telegram_subscribers():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
-# --- AI Agent Chat Route ---
-
-@app.post("/api/chat")
-def api_chat():
-    """Handle chat requests from the frontend AI agent using OpenRouter API."""
-    import requests
-    
-    try:
-        body = request.get_json(silent=True) or {}
-        user_message = body.get("message", "").strip()
-        history = body.get("history", [])
-        
-        if not user_message:
-            return jsonify({"ok": False, "error": "Message is empty"}), 400
-
-        openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
-        if not openrouter_api_key:
-            return jsonify({"ok": False, "error": "OpenRouter API Key is not configured in backend."}), 500
-
-        # System prompt with knowledge about the application
-        system_prompt = (
-            "You are an AI assistant for the F&O Scanner and Backtester application. "
-            "Your name is F&O Agent. Answer questions in a natural, friendly, and easy-to-understand manner. "
-            "Use emojis to make your responses attractive. Be concise but helpful.\n\n"
-            "Key Information about the app:\n"
-            "1. **Manual Scanner**: Runs a real-time scan on F&O stocks (needs Zerodha login). Checks indicators like RSI, EMA, Volume, Trend, IV Filter, Gap, and 52W High/Low. Shows Confidence score (max 1.0) and Signal (CALL/PUT).\n"
-            "2. **Auto Live Scan**: Automatically scans the market at set intervals (1, 3, 5, 10, 15, or 30 min) in the background. It only sends alerts to Telegram when a stock hits a Confidence level of 1.0.\n"
-            "3. **Telegram Alerts**: Users can subscribe by opening @khushi_fno_bot on Telegram, clicking 'Start', getting their Chat ID from @userinfobot, and entering it in the Auto Live Scan panel.\n"
-            "4. **Backtest Engine**: Allows users to test strategies on historical data. Supports options like entry/exit modes (percentage or candle-based), stop loss, take profit, trailing stop loss, and max capital utilization. Generates detailed reports with win rate, max drawdown, and PnL.\n"
-            "5. **Zerodha Login**: Required to fetch live Option Chain data and spot prices during market hours. The app uses the Kite Connect API.\n"
-            "6. **Graphs**: Users can view TradingView lightweight charts for the spot and option premium directly from the scanner table.\n"
-            "\nIf a user asks how to do something, guide them step-by-step based on this knowledge."
-        )
-
-        messages = [{"role": "system", "content": system_prompt}]
-        
-        # Add conversation history (last 10 messages to save tokens)
-        for msg in history[-10:]:
-            messages.append({"role": msg.get("role", "user"), "content": msg.get("content", "")})
-            
-        messages.append({"role": "user", "content": user_message})
-
-        # Call OpenRouter API
-        # Using a reliable free model: meta-llama/llama-3-8b-instruct:free or google/gemini-2.5-flash-free
-        # The user requested their specific key, so any free model on their account works.
-        response = requests.post(
-            url="https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {openrouter_api_key}",
-                "HTTP-Referer": "http://localhost:5000",
-                "X-Title": "F&O Scanner Agent",
-                "Content-Type": "application/json"
-            },
-            json={
-                "model": "openrouter/free",
-                "messages": messages,
-                "temperature": 0.7,
-                "max_tokens": 500
-            },
-            timeout=15
-        )
-        
-        if response.status_code == 200:
-            data = response.json()
-            reply = data["choices"][0]["message"]["content"]
-            return jsonify({"ok": True, "reply": reply})
-        else:
-            return jsonify({"ok": False, "error": f"API Error: {response.status_code} {response.text}"}), 500
-
-    except Exception as e:
-        print(f"Chat API Error: {e}")
-        return jsonify({"ok": False, "error": str(e)}), 500
-
 
 # --- Zerodha Login Routes ---
-
 
 
 @app.route("/login/zerodha")
@@ -908,6 +834,25 @@ def login_zerodha_callback():
         # Store access_token in Flask session securely
         session["zerodha_access_token"] = data["access_token"]
         session["zerodha_user_id"] = data["user_id"]
+        
+        # --- ALSO SAVE TOKEN TO SHARED FILE FOR BACKGROUND AUTO-SCANNER ---
+        # The auto-scanner container reads this file to authenticate with Zerodha
+        try:
+            import json as _json
+            token_dir = "/app/shared"
+            os.makedirs(token_dir, exist_ok=True)
+            token_file = os.path.join(token_dir, "zerodha_token.json")
+            with open(token_file, "w") as f:
+                _json.dump({
+                    "access_token": data["access_token"],
+                    "user_id": data["user_id"],
+                    "api_key": KITE_API_KEY,
+                    "timestamp": datetime.now().isoformat()
+                }, f)
+            print(f"[LOGIN] Token saved to shared file for auto-scanner.")
+        except Exception as e:
+            logging.warning(f"[LOGIN] Could not save token to shared file: {e}")
+        # -------------------------------------------------------------------
         
         # Print user profile in terminal for testing (as requested)
         print(f"\n--- Zerodha Login Successful ---")

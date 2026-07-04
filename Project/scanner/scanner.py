@@ -118,7 +118,7 @@ def scan_fo_universe(
     *,
     max_workers: int = 3,
     ohlc_interval: str = "5m",
-    ohlc_lookback: int = 1500,
+    ohlc_lookback: int = 200,
     macd_filter: bool = False,
     include_macd_in_score: bool = False,
     per_symbol_delay_seconds: float = 0.3,
@@ -433,29 +433,6 @@ def scan_fo_universe(
                     scanned += 1
                     return None
 
-            pcr_cfg = cfg.get("pcr", {})
-            pcr_enabled = bool(pcr_cfg.get("enabled", False))
-            if pcr_enabled:
-                if hasattr(data_manager, "kite_fetcher") and data_manager.kite_fetcher:
-                    pcr_data = data_manager.kite_fetcher.get_pcr(sym)
-                    if pcr_data:
-                        opcr = pcr_data.get("overall_pcr", 1.0)
-                        ipcr = pcr_data.get("intraday_pcr", 1.0)
-                        
-                        min_call = float(pcr_cfg.get("min_call_pcr", 0.8))
-                        max_put = float(pcr_cfg.get("max_put_pcr", 1.2))
-                        
-                        if side == "CALL":
-                            if opcr < min_call and ipcr < min_call:
-                                print(f"REJECTED {sym}: PCR {opcr:.2f}/{ipcr:.2f} below call threshold {min_call}")
-                                scanned += 1
-                                return None
-                        elif side == "PUT":
-                            if opcr > max_put and ipcr > max_put:
-                                print(f"REJECTED {sym}: PCR {opcr:.2f}/{ipcr:.2f} above put threshold {max_put}")
-                                scanned += 1
-                                return None
-
             scanned += 1
             
             opt_data = None
@@ -463,11 +440,6 @@ def scan_fo_universe(
                 opt_data = data_manager.get_option_data(sym, side, float(price))
             except Exception as oe:
                 logging.warning(f"Failed to fetch option data for {sym}: {oe}")
-                
-            if not opt_data or not opt_data.get("symbol"):
-                print(f"REJECTED {sym}: No option data available.")
-                scanned += 1
-                return None
                 
             return _make_opportunity(
                 sym,

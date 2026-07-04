@@ -38,11 +38,6 @@ DEFAULT_STRATEGY_CONFIG = {
     "fifty_two_week_filter": {
         "enabled": True,
         "threshold_pct": 2
-    },
-    "pcr": {
-        "enabled": True,
-        "min_call_pcr": 0.8,
-        "max_put_pcr": 1.2
     }
 }
 
@@ -177,18 +172,6 @@ class ConfigManager:
                     "threshold_pct": threshold_pct,
                 })
         
-        # Update PCR config
-        if "pcr" in config:
-            pcr_config = config["pcr"]
-            if isinstance(pcr_config, dict):
-                min_call = float(pcr_config.get("min_call_pcr", 0.8))
-                max_put = float(pcr_config.get("max_put_pcr", 1.2))
-                validated["pcr"].update({
-                    "enabled": bool(pcr_config.get("enabled", True)),
-                    "min_call_pcr": min_call,
-                    "max_put_pcr": max_put,
-                })
-
         return validated
     
     def get_active_conditions_summary(self) -> str:
@@ -234,11 +217,6 @@ class ConfigManager:
             )
         else:
             conditions.append("52W Filter: Disabled")
-
-        if config.get("pcr", {}).get("enabled"):
-            conditions.append(f"PCR: Enabled (Call>{config['pcr']['min_call_pcr']}, Put<{config['pcr']['max_put_pcr']})")
-        else:
-            conditions.append("PCR: Disabled")
         
         return " | ".join(conditions)
 

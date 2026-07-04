@@ -1,0 +1,15 @@
+Date: 29/6/2026
+Time: 9:39
+Phone Number: +916261813001
+Message: 🚨 F&O SCANNER ALERT 🚨━━━━━━━━━━━━━━━━━━━Signal: BUY PUTSymbol: PERSISTENT (STOCK)Price: ₹4,457.50Strike: 4450Option: PERSISTENT26JUN4450PEPremium: ₹62.05Lot Size: 100Expiry: 2026-06-30━━━━━━━━━━━━━━━━━━━RSI: 16.6EMA20: 4,704.33 | EMA50: 4,793.90IV: 63.89 | OI: 69,400Confidence: 1.00━━━━━━━━━━━━━━━━━━━Scan Time: 2026-06-29 09:38:28
+--------------------
+Date: 29/6/2026
+Time: 10:1
+Phone Number: +916261813001
+Message: 🚨 F&O SCANNER ALERT 🚨━━━━━━━━━━━━━━━━━━━Signal: BUY PUTSymbol: PERSISTENT (STOCK)Price: ₹4,425.00Strike: 4450Option: PERSISTENT26JUN4450PEPremium: ₹78.45Lot Size: 100Expiry: 2026-06-30━━━━━━━━━━━━━━━━━━━RSI: 18.6EMA20: 4,603.01 | EMA50: 4,727.26IV: 64.08 | OI: 73,400Confidence: 1.00━━━━━━━━━━━━━━━━━━━Scan Time: 2026-06-29 10:00:53
+--------------------
+Date: 29/6/2026
+Time: 10:17
+Phone Number: +916261813001
+Message: 🚨 F&O SCANNER ALERT 🚨━━━━━━━━━━━━━━━━━━━Signal: BUY PUTSymbol: PERSISTENT (STOCK)Price: ₹4,436.00Strike: 4450Option: PERSISTENT26JUN4450PEPremium: ₹73.55Lot Size: 100Expiry: 2026-06-30━━━━━━━━━━━━━━━━━━━RSI: 21.0EMA20: 4,561.10 | EMA50: 4,692.22IV: 65.36 | OI: 71,800Confidence: 1.00━━━━━━━━━━━━━━━━━━━Scan Time: 2026-06-29 10:16:51
+--------------------

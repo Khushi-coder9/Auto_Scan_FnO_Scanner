@@ -327,7 +327,7 @@ def scan_indices(
     *,
     max_workers: int = 2,
     ohlc_interval: str = "5m",
-    ohlc_lookback: int = 1500,
+    ohlc_lookback: int = 200,
     rsi_enabled: bool | None = None,
     rsi_call_threshold: float | None = None,
     rsi_put_threshold: float | None = None,
