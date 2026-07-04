@@ -41,6 +41,51 @@ def opportunity_rank_score(df, signal: str, include_macd: bool = True) -> float:
 from config_manager import config_manager
 
 
+def _ema_crossed_recently(df, lookback: int = 3) -> tuple[bool, bool]:
+    """
+    Check if EMA20 crossed ABOVE or BELOW EMA50 within the last `lookback` candles.
+
+    Returns:
+        (crossed_above, crossed_below)
+        crossed_above = True  → fresh BULLISH crossover (BUY CALL)
+        crossed_below = True  → fresh BEARISH crossover (BUY PUT)
+
+    Logic:
+        For each of the last `lookback` candles we check whether the candle
+        BEFORE it had the opposite EMA relationship.  That is the exact
+        moment the crossover happened.
+    """
+    if len(df) < lookback + 1:
+        return False, False
+
+    crossed_above = False
+    crossed_below = False
+
+    def _s(x):
+        try:
+            return float(x.iloc[0]) if hasattr(x, "iloc") else float(x)
+        except Exception:
+            return float("nan")
+
+    for i in range(1, lookback + 1):
+        curr = df.iloc[-i]
+        prev = df.iloc[-i - 1]
+        curr_20 = _s(curr["EMA20"])
+        curr_50 = _s(curr["EMA50"])
+        prev_20 = _s(prev["EMA20"])
+        prev_50 = _s(prev["EMA50"])
+
+        # Bullish crossover: prev had EMA20 <= EMA50, now EMA20 > EMA50
+        if prev_20 <= prev_50 and curr_20 > curr_50:
+            crossed_above = True
+
+        # Bearish crossover: prev had EMA20 >= EMA50, now EMA20 < EMA50
+        if prev_20 >= prev_50 and curr_20 < curr_50:
+            crossed_below = True
+
+    return crossed_above, crossed_below
+
+
 def generate_signal(df, apply_macd_filter=True, volume=None, config=None):
     # take ONLY latest candle
     last = df.iloc[-1]
@@ -76,9 +121,21 @@ def generate_signal(df, apply_macd_filter=True, volume=None, config=None):
     # Check EMA trend condition if enabled
     trend_ok_call = True
     trend_ok_put = True
+    # -----------------------------------------------------------------------
+    # CROSSOVER FRESHNESS CHECK
+    # We require BOTH:
+    #   (a) the current EMA alignment is correct (price > EMA20 > EMA50)
+    #   (b) the crossover happened within the last 3 candles
+    # This prevents stale signals being fired hours after the actual event.
+    # -----------------------------------------------------------------------
     if config["ema"]["enabled"]:
-        trend_ok_call = price > ema20 > ema50
-        trend_ok_put = price < ema20 < ema50
+        current_call_aligned = price > ema20 > ema50
+        current_put_aligned  = price < ema20 < ema50
+
+        crossed_above, crossed_below = _ema_crossed_recently(df, lookback=1)
+
+        trend_ok_call = current_call_aligned and crossed_above
+        trend_ok_put  = current_put_aligned  and crossed_below
 
     # Check RSI condition if enabled
     rsi_ok_call = True
