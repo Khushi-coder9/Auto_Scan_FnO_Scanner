@@ -235,7 +235,7 @@ class KiteFetcher:
                 try:
                     premium = float(data.get("last_price", 0.0))
                     if premium <= 0:
-                        premium = float(data.get("close", 0.0))
+                        premium = float(data.get("ohlc", {}).get("close", 0.0))
                         
                     if premium > 0:
                         import math
@@ -366,9 +366,16 @@ class KiteFetcher:
                     call_oi += v.get("oi", 0)
                     call_vol += v.get("volume", 0)
                     
+            overall_pcr = put_oi / call_oi if call_oi > 0 else 0.0
+            intraday_pcr = put_vol / call_vol if call_vol > 0 else None
+            
+            # If total volume is 0 (e.g. outside market hours, volume resets to 0), we can't calculate IPCR
+            if put_vol + call_vol == 0:
+                intraday_pcr = None
+                    
             return {
-                "overall_pcr": put_oi / call_oi if call_oi > 0 else 0.0,
-                "intraday_pcr": put_vol / call_vol if call_vol > 0 else 0.0
+                "overall_pcr": overall_pcr,
+                "intraday_pcr": intraday_pcr
             }
         except Exception as e:
             self.logger.warning(f"Failed to calculate PCR for {underlying_symbol}: {e}")
