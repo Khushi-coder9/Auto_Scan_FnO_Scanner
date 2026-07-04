@@ -234,6 +234,9 @@ class KiteFetcher:
                 iv = None
                 try:
                     premium = float(data.get("last_price", 0.0))
+                    if premium <= 0:
+                        premium = float(data.get("close", 0.0))
+                        
                     if premium > 0:
                         import math
                         
@@ -292,12 +295,83 @@ class KiteFetcher:
                     "monthly_expiry": monthly_exp.strftime("%Y-%m-%d"),
                     "premium": float(data.get("last_price", 0.0)),
                     "volume": int(data.get("volume", 0)),
-                    "oi": int(data.get("oi", 0)),
-                    "iv": iv
+                    "oi": data.get("oi", 0)
                 }
             return None
         except Exception as e:
-            self.logger.warning(f"Failed to fetch option data for {underlying_symbol}: {e}")
+            self.logger.error(f"Option data fetch failed for {underlying_symbol}: {e}")
+            return None
+
+    def get_pcr(self, underlying_symbol: str) -> Optional[Dict[str, float]]:
+        """Calculate Intraday PCR (Volume) and Overall PCR (OI) for nearest valid expiry."""
+        try:
+            if not KiteFetcher._nfo_instruments_cache:
+                self._ensure_instruments_loaded()
+                
+            clean_name = underlying_symbol.replace(".NS", "").strip().upper()
+            nfo_name_map = {
+                "NIFTY 50": "NIFTY",
+                "NIFTY BANK": "BANKNIFTY",
+                "NIFTY FIN SERVICE": "FINNIFTY",
+                "NIFTY MID SELECT": "MIDCPNIFTY",
+                "^NSEI": "NIFTY",
+                "^NSEBANK": "BANKNIFTY",
+            }
+            nfo_name = nfo_name_map.get(clean_name, clean_name)
+            
+            opts = [i for i in KiteFetcher._nfo_instruments_cache if i["name"] == nfo_name]
+            if not opts:
+                return None
+
+            from datetime import date
+            today = date.today()
+            def to_date_obj(d):
+                if isinstance(d, (datetime, pd.Timestamp)):
+                    return d.date()
+                if isinstance(d, date):
+                    return d
+                return pd.to_datetime(d).date()
+                
+            all_expiries = list(set(i["expiry"] for i in opts))
+            valid_expiries = sorted([to_date_obj(e) for e in all_expiries if to_date_obj(e) >= today])
+            if not valid_expiries:
+                return None
+
+            nearest_exp = valid_expiries[0]
+            nearest_opts = [i for i in opts if to_date_obj(i["expiry"]) == nearest_exp]
+            
+            kite_symbols = [f"NFO:{i['tradingsymbol']}" for i in nearest_opts][:500]
+            if not kite_symbols:
+                return None
+                
+            with KiteFetcher._quote_lock:
+                now = time.time()
+                elapsed = now - KiteFetcher._last_quote_time
+                if elapsed < 0.15:
+                    time.sleep(0.15 - elapsed)
+                KiteFetcher._last_quote_time = time.time()
+                
+            quotes = self.kite.quote(kite_symbols)
+            
+            put_oi = 0
+            call_oi = 0
+            put_vol = 0
+            call_vol = 0
+            
+            for k, v in quotes.items():
+                if k.endswith("PE"):
+                    put_oi += v.get("oi", 0)
+                    put_vol += v.get("volume", 0)
+                elif k.endswith("CE"):
+                    call_oi += v.get("oi", 0)
+                    call_vol += v.get("volume", 0)
+                    
+            return {
+                "overall_pcr": put_oi / call_oi if call_oi > 0 else 0.0,
+                "intraday_pcr": put_vol / call_vol if call_vol > 0 else 0.0
+            }
+        except Exception as e:
+            self.logger.warning(f"Failed to calculate PCR for {underlying_symbol}: {e}")
             return None
 
     def get_instrument_details(self, symbol: str) -> Optional[Dict[str, Any]]:

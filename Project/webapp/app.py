@@ -856,6 +856,14 @@ def api_get_stock_info(symbol):
         except:
             volume = 0
             
+        if volume == 0:
+            # Fallback to the total volume for the latest day from the 15m df
+            try:
+                latest_date = df.index[-1].date()
+                volume = int(df[df.index.date == latest_date]["Volume"].sum())
+            except Exception as e:
+                print(f"Error calculating fallback volume: {e}")
+            
         # 3. Fetch Option Data (IV, OI) for ATM Strike
         iv = None
         oi = None
