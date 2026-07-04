@@ -132,7 +132,7 @@ def generate_signal(df, apply_macd_filter=True, volume=None, config=None):
         current_call_aligned = price > ema20 > ema50
         current_put_aligned  = price < ema20 < ema50
 
-        crossed_above, crossed_below = _ema_crossed_recently(df, lookback=3)
+        crossed_above, crossed_below = _ema_crossed_recently(df, lookback=1)
 
         trend_ok_call = current_call_aligned and crossed_above
         trend_ok_put  = current_put_aligned  and crossed_below

@@ -74,10 +74,11 @@ if __name__ == "__main__":
         logger.info("Retrying token check in 60 seconds...")
         time.sleep(TOKEN_CHECK_INTERVAL)
 
-    logger.info("[SCANNER] Token found! Starting scanner with 15-minute interval...")
+    logger.info("[SCANNER] Token found! Starting scanner with 5-minute interval...")
 
     # Start the scanner (runs in its own daemon thread inside this process)
-    auto_scanner.start(interval_minutes=15)
+    # 5-minute interval ensures we catch 15-min EMA crossovers within ~5 min of candle close
+    auto_scanner.start(interval_minutes=5)
 
     last_token_check = time.time()
 
