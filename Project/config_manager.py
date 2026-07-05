@@ -38,6 +38,11 @@ DEFAULT_STRATEGY_CONFIG = {
     "fifty_two_week_filter": {
         "enabled": True,
         "threshold_pct": 2
+    },
+    "pcr": {
+        "enabled": True,
+        "min_call_pcr": 0.8,
+        "max_put_pcr": 1.2
     }
 }
 
@@ -171,6 +176,16 @@ class ConfigManager:
                     "enabled": bool(fifty_two_week_config.get("enabled", True)),
                     "threshold_pct": threshold_pct,
                 })
+                
+        # Update PCR config
+        if "pcr" in config:
+            pcr_config = config["pcr"]
+            if isinstance(pcr_config, dict):
+                validated["pcr"].update({
+                    "enabled": bool(pcr_config.get("enabled", True)),
+                    "min_call_pcr": float(pcr_config.get("min_call_pcr", 0.8)),
+                    "max_put_pcr": float(pcr_config.get("max_put_pcr", 1.2))
+                })
         
         return validated
     
@@ -217,6 +232,13 @@ class ConfigManager:
             )
         else:
             conditions.append("52W Filter: Disabled")
+
+        if config["pcr"]["enabled"]:
+            conditions.append(
+                f"PCR Filter: Enabled (Call>{config['pcr']['min_call_pcr']}, Put<{config['pcr']['max_put_pcr']})"
+            )
+        else:
+            conditions.append("PCR Filter: Disabled")
         
         return " | ".join(conditions)
 
