@@ -5,7 +5,7 @@ Handles unified data access for the scanner while maintaining stability and perf
 
 import time
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Dict, List
 import pandas as pd
 from .data_provider import get_live_data as unified_get_live_data
@@ -136,8 +136,9 @@ class DataManager:
             if self.kite_fetcher:
                 # Calculate dates for Zerodha
                 days = int(period.replace("d", ""))
-                from_date = datetime.now() - timedelta(days=days + 5) # Buffer for weekends
-                to_date = datetime.now()
+                now_ist = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=5, minutes=30)
+                from_date = now_ist - timedelta(days=days + 5) # Buffer for weekends
+                to_date = now_ist
                 kite_df = self.kite_fetcher.get_historical_ohlc(symbol, "1d", from_date, to_date)
                 if kite_df is not None and not kite_df.empty:
                     logging.info(f"DATA SOURCE: Zerodha Kite 1d OHLC for {symbol}")
@@ -169,8 +170,9 @@ class DataManager:
                 total_minutes = minutes_per_candle * lookback * 3
                 days_needed = (total_minutes // 1440) + 2
                 
-                from_date = datetime.now() - timedelta(days=days_needed)
-                to_date = datetime.now()
+                now_ist = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=5, minutes=30)
+                from_date = now_ist - timedelta(days=days_needed)
+                to_date = now_ist
                 kite_df = self.kite_fetcher.get_historical_ohlc(symbol, interval, from_date, to_date)
                 if kite_df is not None and not kite_df.empty:
                     logging.info(f"DATA SOURCE: Zerodha Kite {interval} OHLC for {symbol}")
