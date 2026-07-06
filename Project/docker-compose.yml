@@ -5,6 +5,7 @@ services:
   # Web App: Flask + Gunicorn dashboard
   # -------------------------------------------------------
   web:
+    build: .
     image: fo-scanner
     container_name: fo-scanner-web
     restart: unless-stopped
@@ -27,6 +28,7 @@ services:
   # Background Auto-Scanner: sends Telegram alerts
   # -------------------------------------------------------
   scanner:
+    build: .
     image: fo-scanner
     container_name: fo-scanner-worker
     restart: unless-stopped
