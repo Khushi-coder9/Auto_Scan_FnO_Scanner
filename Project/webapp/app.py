@@ -1107,6 +1107,22 @@ def login_zerodha_callback():
         session["zerodha_access_token"] = data["access_token"]
         session["zerodha_user_id"] = data["user_id"]
         
+        # --- Write token to shared file so the worker container can pick it up ---
+        try:
+            import os, json as _json
+            token_file = "/app/shared/zerodha_token.json"
+            os.makedirs(os.path.dirname(token_file), exist_ok=True)
+            with open(token_file, "w") as tf:
+                _json.dump({
+                    "access_token": data["access_token"],
+                    "api_key": KITE_API_KEY,
+                    "user_id": data.get("user_id"),
+                    "user_name": data.get("user_name")
+                }, tf)
+            logging.info(f"Zerodha token written to {token_file} for worker container")
+        except Exception as _te:
+            logging.error(f"Failed to write token to shared file: {_te}")
+        
         # Print user profile in terminal for testing (as requested)
         print(f"\n--- Zerodha Login Successful ---")
         print(f"User ID: {data['user_id']}")
