@@ -396,6 +396,82 @@ class KiteFetcher:
             }
         return None
 
+    def validate_option_symbol(self, tradingsymbol: str):
+        """
+        Check if a stored NFO tradingsymbol is still valid (i.e., not expired).
+        Returns (is_valid: bool, expiry_date: date | None).
+        """
+        try:
+            if not KiteFetcher._nfo_instruments_cache:
+                self._ensure_instruments_loaded()
+            from datetime import date
+            today = date.today()
+            for inst in KiteFetcher._nfo_instruments_cache:
+                if inst.get("tradingsymbol") == tradingsymbol:
+                    expiry = inst.get("expiry")
+                    if expiry is None:
+                        return False, None
+                    exp_date = expiry if isinstance(expiry, date) else pd.to_datetime(expiry).date()
+                    return exp_date >= today, exp_date
+            # Not found in instruments — likely expired and removed
+            return False, None
+        except Exception as e:
+            self.logger.warning(f"validate_option_symbol failed for {tradingsymbol}: {e}")
+            return False, None
+
+    def refresh_option_symbol(self, underlying_symbol: str, strike: float, option_type: str) -> Optional[Dict[str, Any]]:
+        """
+        Find the next valid (non-expired) ATM option contract for the given underlying,
+        strike, and option type. Used to roll over expired options in active trades.
+        Returns a dict with symbol, expiry, lot_size or None on failure.
+        """
+        try:
+            if not KiteFetcher._nfo_instruments_cache:
+                self._ensure_instruments_loaded()
+
+            from datetime import date
+            today = date.today()
+
+            clean_name = underlying_symbol.replace(".NS", "").strip().upper()
+            nfo_name_map = {
+                "NIFTY 50": "NIFTY", "NIFTY BANK": "BANKNIFTY",
+                "NIFTY FIN SERVICE": "FINNIFTY", "NIFTY MID SELECT": "MIDCPNIFTY",
+                "^NSEI": "NIFTY", "^NSEBANK": "BANKNIFTY",
+            }
+            nfo_name = nfo_name_map.get(clean_name, clean_name)
+
+            ot = "CE" if option_type.upper() in ("CALL", "CE") else "PE"
+
+            def to_date_obj(d):
+                if isinstance(d, date):
+                    return d
+                return pd.to_datetime(d).date()
+
+            # Filter to matching symbol, option type, non-expired, closest strike
+            candidates = [
+                i for i in KiteFetcher._nfo_instruments_cache
+                if i.get("name") == nfo_name
+                and i.get("instrument_type") == ot
+                and to_date_obj(i["expiry"]) >= today
+            ]
+            if not candidates:
+                return None
+
+            # Pick closest strike, then nearest expiry
+            closest_strike_candidates = sorted(candidates, key=lambda x: abs(float(x["strike"]) - strike))
+            best_strike = float(closest_strike_candidates[0]["strike"])
+            same_strike = [c for c in candidates if abs(float(c["strike"]) - best_strike) < 0.1]
+            nearest = sorted(same_strike, key=lambda x: to_date_obj(x["expiry"]))[0]
+
+            return {
+                "symbol": nearest["tradingsymbol"],
+                "expiry": str(to_date_obj(nearest["expiry"])),
+                "lot_size": nearest.get("lot_size")
+            }
+        except Exception as e:
+            self.logger.warning(f"refresh_option_symbol failed for {underlying_symbol}: {e}")
+            return None
+
     def get_historical_ohlc(
         self,
         symbol: str,
