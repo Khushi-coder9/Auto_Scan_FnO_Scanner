@@ -218,7 +218,7 @@ def get_live_ohlc(symbol: str, *, interval: str = "5m", lookback: int = 200) -> 
     if pnsea is None:
         try:
             ysym = _yahoo_symbol_for_nse(symbol)
-            df = yf.Ticker(ysym).history(period="5d", interval=interval)
+            df = yf.Ticker(ysym).history(period="60d", interval=interval)
             if df is None or df.empty:
                 return None
             logging.info(f"[ohlc] {symbol}: using Yahoo fallback (pnsea missing)")
@@ -250,7 +250,7 @@ def get_live_ohlc(symbol: str, *, interval: str = "5m", lookback: int = 200) -> 
         return out
     try:
         ysym = _yahoo_symbol_for_nse(symbol)
-        df = yf.Ticker(ysym).history(period="5d", interval=interval)
+        df = yf.Ticker(ysym).history(period="60d", interval=interval)
         if df is None or df.empty:
             return None
         logging.info(f"[ohlc] {symbol}: using Yahoo fallback (pnsea failed)")
