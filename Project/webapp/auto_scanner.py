@@ -526,8 +526,6 @@ class AutoScanner:
                 prev_ema50 = float(prev_row.get("EMA50", 0))
                 curr_ema20 = float(last_row.get("EMA20", 0))
                 curr_ema50 = float(last_row.get("EMA50", 0))
-                rsi = float(last_row.get("RSI", 50))
-                macd = float(last_row.get("MACD", 0))
                 
                 if prev_ema20 <= 0 or prev_ema50 <= 0:
                     continue
@@ -543,17 +541,17 @@ class AutoScanner:
 
                 signal = None
                 
-                # Check Bullish Crossover (EMA20 crosses above EMA50)
+                # Check Bullish Crossover: EMA20 crosses above EMA50 on last closed candle
+                # Entry condition: spot_price > EMA20 > EMA50 (trade on next candle)
                 if prev_ema20 <= prev_ema50 and curr_ema20 > curr_ema50:
-                    if price > curr_ema20 and curr_ema20 > curr_ema50:
-                        if rsi > AUTO_SCAN_CONFIG["rsi"]["call_threshold"] and macd > 0:
-                            signal = "BUY CALL"
+                    if price > curr_ema20 > curr_ema50:
+                        signal = "BUY CALL"
                 
-                # Check Bearish Crossover (EMA20 crosses below EMA50)
+                # Check Bearish Crossover: EMA20 crosses below EMA50 on last closed candle
+                # Entry condition: spot_price < EMA20 < EMA50 (trade on next candle)
                 if prev_ema20 >= prev_ema50 and curr_ema20 < curr_ema50:
-                    if price < curr_ema20 and curr_ema20 < curr_ema50:
-                        if rsi < AUTO_SCAN_CONFIG["rsi"]["put_threshold"] and macd < 0:
-                            signal = "BUY PUT"
+                    if price < curr_ema20 < curr_ema50:
+                        signal = "BUY PUT"
 
                 if not signal:
                     continue
