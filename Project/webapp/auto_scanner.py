@@ -526,6 +526,8 @@ class AutoScanner:
                 prev_ema50 = float(prev_row.get("EMA50", 0))
                 curr_ema20 = float(last_row.get("EMA20", 0))
                 curr_ema50 = float(last_row.get("EMA50", 0))
+                rsi = float(last_row.get("RSI", 50))
+                macd = float(last_row.get("MACD", 0))
                 
                 if prev_ema20 <= 0 or prev_ema50 <= 0:
                     continue
@@ -542,15 +544,23 @@ class AutoScanner:
                 signal = None
                 
                 # Check Bullish Crossover: EMA20 crosses above EMA50 on last closed candle
-                # Entry condition: spot_price > EMA20 > EMA50 (trade on next candle)
+                # Entry conditions (ALL must be true):
+                #   1. EMA crossover: EMA20 > EMA50 (prev: EMA20 <= EMA50)
+                #   2. Price alignment: spot_price > EMA20 > EMA50
+                #   3. RSI > call threshold (bullish momentum)
+                #   4. MACD > 0 (bullish momentum)
                 if prev_ema20 <= prev_ema50 and curr_ema20 > curr_ema50:
-                    if price > curr_ema20 > curr_ema50:
+                    if price > curr_ema20 > curr_ema50 and rsi > AUTO_SCAN_CONFIG["rsi"]["call_threshold"] and macd > 0:
                         signal = "BUY CALL"
                 
                 # Check Bearish Crossover: EMA20 crosses below EMA50 on last closed candle
-                # Entry condition: spot_price < EMA20 < EMA50 (trade on next candle)
+                # Entry conditions (ALL must be true):
+                #   1. EMA crossover: EMA20 < EMA50 (prev: EMA20 >= EMA50)
+                #   2. Price alignment: spot_price < EMA20 < EMA50
+                #   3. RSI < put threshold (bearish momentum)
+                #   4. MACD < 0 (bearish momentum)
                 if prev_ema20 >= prev_ema50 and curr_ema20 < curr_ema50:
-                    if price < curr_ema20 < curr_ema50:
+                    if price < curr_ema20 < curr_ema50 and rsi < AUTO_SCAN_CONFIG["rsi"]["put_threshold"] and macd < 0:
                         signal = "BUY PUT"
 
                 if not signal:
