@@ -545,13 +545,15 @@ class AutoScanner:
                 
                 # Check Bullish Crossover (EMA20 crosses above EMA50)
                 if prev_ema20 <= prev_ema50 and curr_ema20 > curr_ema50:
-                    if rsi > AUTO_SCAN_CONFIG["rsi"]["call_threshold"] and macd > 0:
-                        signal = "BUY CALL"
+                    if price > curr_ema20 and curr_ema20 > curr_ema50:
+                        if rsi > AUTO_SCAN_CONFIG["rsi"]["call_threshold"] and macd > 0:
+                            signal = "BUY CALL"
                 
                 # Check Bearish Crossover (EMA20 crosses below EMA50)
                 if prev_ema20 >= prev_ema50 and curr_ema20 < curr_ema50:
-                    if rsi < AUTO_SCAN_CONFIG["rsi"]["put_threshold"] and macd < 0:
-                        signal = "BUY PUT"
+                    if price < curr_ema20 and curr_ema20 < curr_ema50:
+                        if rsi < AUTO_SCAN_CONFIG["rsi"]["put_threshold"] and macd < 0:
+                            signal = "BUY PUT"
 
                 if not signal:
                     continue
