@@ -54,8 +54,10 @@ DEFAULT_CHAT_ID = "6147558567"
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.path.dirname(_THIS_DIR)
-SUBSCRIBERS_FILE = os.path.join(_PROJECT_ROOT, "telegram_subscribers.json")
-ACTIVE_TRADES_FILE = os.path.join(_PROJECT_ROOT, "active_trades.json")
+# Use the shared volume so both web and worker containers see the same files
+SHARED_DIR = "/app/shared"
+SUBSCRIBERS_FILE = os.path.join(SHARED_DIR, "telegram_subscribers.json")
+ACTIVE_TRADES_FILE = os.path.join(SHARED_DIR, "active_trades.json")
 
 
 def get_subscribers() -> list[str]:
