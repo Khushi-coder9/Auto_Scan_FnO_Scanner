@@ -587,12 +587,22 @@ class AutoScanner:
                         
                         if signal == "BUY CALL":
                             min_pcr = AUTO_SCAN_CONFIG["pcr"].get("min_call_pcr", 0.8)
+                            # Absolute threshold: at least one of them should meet min_pcr
                             if overall_pcr < min_pcr and intraday_pcr < min_pcr:
                                 continue
+                            # Relative condition: intraday PCR must be > overall PCR (bullish intraday flow)
+                            if intraday_pcr is not None and overall_pcr is not None:
+                                if intraday_pcr <= overall_pcr:
+                                    continue
                         elif signal == "BUY PUT":
                             max_pcr = AUTO_SCAN_CONFIG["pcr"].get("max_put_pcr", 1.2)
+                            # Absolute threshold: at least one of them should meet max_pcr
                             if overall_pcr > max_pcr and intraday_pcr > max_pcr:
                                 continue
+                            # Relative condition: intraday PCR must be < overall PCR (bearish intraday flow)
+                            if intraday_pcr is not None and overall_pcr is not None:
+                                if intraday_pcr >= overall_pcr:
+                                    continue
                 
                 opt_data = None
                 try:
